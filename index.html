@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Alien Naming Game (TP Experiment)</title>
+
+  <!-- jsPsych core (local copy, v6.3.0) and the plugins this experiment uses -->
+  <script src="jspsych/jspsych.js"></script>
+  <script src="jspsych/plugins/jspsych-survey-text.js"></script>
+  <script src="jspsych/plugins/jspsych-fullscreen.js"></script>
+  <script src="jspsych/plugins/jspsych-preload.js"></script>
+  <script src="jspsych/plugins/jspsych-html-keyboard-response.js"></script>
+  <script src="jspsych/plugins/jspsych-audio-keyboard-response.js"></script>
+  <script src="jspsych/plugins/jspsych-call-function.js"></script>
+  <link href="jspsych/css/jspsych.css" rel="stylesheet" type="text/css">
+
+  <style>
+    /* Every picture "slot" is a fixed-size box. Because singular and plural
+       pictures always occupy the same size box, the two choices in a test
+       trial always appear in the same place on screen. */
+    /* --slot is the size of one picture box. It scales with the screen:
+       60% of the screen height or 40% of the width, whichever is smaller,
+       so two boxes always fit side by side. Change these numbers to resize everything. */
+    :root { --slot: min(60vh, 40vw); --stim-gap: 16px; }
+
+    .stim {
+      width: var(--slot);
+      height: var(--slot);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;   /* stack rows top-to-bottom */
+      align-items: center;
+      justify-content: center;
+      gap: var(--stim-gap);
+    }
+    .stim img { object-fit: contain; }          /* keep each alien's proportions */
+    .stim-sing img { width: 100%; height: 100%; }   /* one alien fills the box */
+
+    /* Plural = triangle: one alien in the top row, two in the bottom row.
+       Each alien is half the box (minus the gap), so the triangle fills the box. */
+    .stim-plural img {
+      width:  calc((var(--slot) - var(--stim-gap)) / 2);
+      height: calc((var(--slot) - var(--stim-gap)) / 2);
+    }
+    .stim-plural .bottom-row { display: flex; gap: var(--stim-gap); }
+
+    /* Test screen: two picture slots side by side (left = left button, right = right button).
+       The instruction demo uses the same layout, so it looks exactly like the real test. */
+    .choice-row { display: flex; justify-content: center; gap: 80px; }
+    .choice {
+      border: 6px solid transparent;
+      border-radius: 20px;
+      padding: 8px;
+      transition: border-color 0.5s, box-shadow 0.5s;
+    }
+    /* Instruction demo: the highlighted picture's border blinks on and off */
+    .choice.highlight { animation: blink-border 0.8s ease-in-out infinite; }
+    @keyframes blink-border {
+      0%, 100% { border-color: #f0a030;     box-shadow: 0 0 24px 8px rgba(240, 160, 48, 0.6); }
+      50%      { border-color: transparent; box-shadow: none; }
+    }
+
+    /* display:block keeps Bibo in exactly the same spot across talking/resting trials */
+    .bibo { display: block; margin: 0 auto; width: 360px; height: 360px; object-fit: contain; }
+
+    /* Bibo glides in from off-screen left (duration is set from TIMING.biboEnter) */
+    .bibo.enter { animation: bibo-enter ease-out both; }
+    @keyframes bibo-enter {
+      from { transform: translateX(-100vw); }
+      to   { transform: translateX(0); }
+    }
+
+    /* ---------- Instruction demo ---------- */
+    /* The demo scene covers the whole screen so its pieces can be placed freely */
+    /* It also has to fit the controller under the pictures, so its picture boxes are smaller */
+    .demo-scene { position: fixed; inset: 0; overflow: hidden; --slot: min(42vh, 30vw); }
+
+    /* Bibo starts in the middle of the screen. Adding .corner moves him to the
+       bottom-left; the transition makes the move smooth (1.5 s). */
+    .bibo-demo {
+      position: absolute;
+      left: calc(50% - 180px);
+      top:  calc(50% - 180px);
+      transition: left 1.5s ease-in-out, top 1.5s ease-in-out,
+                  width 1.5s ease-in-out, height 1.5s ease-in-out;
+    }
+    .bibo-demo.corner {
+      left: 24px;
+      top:  calc(100% - 264px);
+      width: 240px;
+      height: 240px;
+    }
+
+    /* Pictures + controller, centered on screen; hidden until .show is added */
+    .demo-choices {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 60px;              /* room for the arrow between pictures and controller */
+    }
+    .fade      { opacity: 0; transition: opacity 0.8s ease-in-out; }
+    .fade.show { opacity: 1; }
+
+    /* controller.png is 800x800 with lots of empty space above and below the pad.
+       Negative margins trim that space without cropping the image. */
+    .controller { width: 400px; height: 400px; margin: -90px 0 -120px; }
+
+    /* The arrows are drawn on a transparent layer over the whole scene.
+       An arrow is hidden until .show is added, then blinks in time with its picture's border. */
+    .demo-arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .arrow      { opacity: 0; }
+    .arrow.show { animation: blink-arrow 0.8s ease-in-out infinite; }
+    @keyframes blink-arrow {
+      0%, 100% { opacity: 1; }
+      50%      { opacity: 0.15; }
+    }
+  </style>
+</head>
+<body></body>
+<script>
+
+/* ==========================================================================
+   1. CONFIGURATION
+   Everything you are likely to want to change is in this section.
+   ========================================================================== */
+
+// Timing, in milliseconds
+const TIMING = {
+  learningTrial: 3000,  // how long each learning picture stays on screen
+  learningGap:    500,  // blank screen between learning trials
+  testGap:       1000,  // blank screen after each test response
+  brollGap:       500,  // blank screen after Bibo leaves, before the next part starts
+  biboFrame:      300,  // how long each mouth frame lasts while Bibo talks (higher = slower)
+  biboEnter:     1500,  // how long Bibo takes to glide in
+  biboPause:     1500,  // Bibo rests quietly on screen after each clip
+};
+
+// Keys sent by the two-button controller (img/controller.png).
+// CHECK THESE: open Notepad, press each button, and put the character it types here.
+const RESPONSE_KEYS = { left: 'b', right: 'a' };
+
+// Instruction demo (plays with instructions.mp3, after the practice naming round).
+// Times are in ms from the start of the clip; the clip is about 9 s long.
+const INSTRUCTION_DEMO = {
+  clip: 'instructions',
+  left:  'firetruck',     // picture on the left
+  right: 'duck',          // picture on the right
+  biboMoveAt:    1000,    // Bibo glides to the bottom-left
+  showChoicesAt: 2500,    // pictures + controller fade in
+  showLeftAt:    4500,    // left button -> left picture: arrow + border blink
+  showRightAt:   6500,    // switch to right button -> right picture (stays until the clip ends)
+};
+
+// Bibo images. "open" and "closed" alternate while he talks.
+const BIBO = {
+  wave:   'img/BiboMain.png',   // waving, used while he glides in
+  open:   'img/BiboRest.png',   // mouth open
+  closed: 'img/BiboMouth.png',  // mouth closed (smiling)
+};
+
+// The 31 alien words and their plural suffix ('bi', 'ka', or 'null' for -∅).
+//   pluralAudio  overrides the default plural file path (see audioFor()).
+//   phase2Only   keeps a word out of learning phase 1.
+const WORDS = [
+  // -bi (22): the productive suffix in phase 2
+  { name: 'balip',   suffix: 'bi' },
+  { name: 'chila',   suffix: 'bi' },
+  { name: 'dreebo',  suffix: 'bi' },
+  { name: 'fabble',  suffix: 'bi' },
+  { name: 'feenam',  suffix: 'bi' },
+  { name: 'fengle',  suffix: 'bi' },
+  { name: 'foper',   suffix: 'bi' },
+  { name: 'ganow',   suffix: 'bi' },
+  { name: 'gensim',  suffix: 'bi' },
+  { name: 'gopel',   suffix: 'bi', pluralAudio: 'sound/plural/goplebi.mp3' }, // file is spelled "gople"
+  { name: 'grelix',  suffix: 'bi' },
+  { name: 'kicey',   suffix: 'bi' },
+  { name: 'krogan',  suffix: 'bi' },
+  { name: 'loga',    suffix: 'bi' },
+  { name: 'mizzle',  suffix: 'bi' },
+  { name: 'nilbo',   suffix: 'bi' },
+  { name: 'pilko',   suffix: 'bi' },
+  { name: 'plimba',  suffix: 'bi' },
+  { name: 'roosa',   suffix: 'bi' },
+  { name: 'slennet', suffix: 'bi' },
+  { name: 'suleb',   suffix: 'bi' },
+  { name: 'wazel',   suffix: 'bi' },
+
+  // -ka (4): the same words in both phases
+  { name: 'meeper',  suffix: 'ka' },
+  { name: 'nawlup',  suffix: 'ka' },
+  { name: 'pelrod',  suffix: 'ka' },
+  { name: 'zabiff',  suffix: 'ka' },
+
+  // -∅ (4 in phase 1, 5 in phase 2)
+  { name: 'benez',   suffix: 'null' },
+  { name: 'bevit',   suffix: 'null' },
+  { name: 'deecha',  suffix: 'null' },
+  { name: 'wadim',   suffix: 'null' },
+  // Switch word: there is a vobantbi.mp3 file, but in this design vobant takes -∅ and
+  // only appears in phase 2. A -∅ plural sounds the same as the singular, so it uses
+  // sound/sing/vobant.mp3 like the other -∅ words. To use a separate recording,
+  // add  pluralAudio: 'sound/plural/<file>.mp3'
+  { name: 'vobant',  suffix: 'null', phase2Only: true },
+];
+
+// How many times each word is shown in the singular AND in the plural, by suffix.
+// Example: 'ka: 3' means 3 singular + 3 plural presentations of every -ka word.
+const EXPOSURES = { bi: 1, ka: 3, null: 3 };
+
+// Number of -bi words in phase 1. They are drawn at random for each participant.
+const PHASE1_BI_COUNT = 4;
+
+// Forced-choice test settings
+const TEST = {
+  forms: ['sing', 'plural'],  // each word is tested once per form listed here
+  // The wrong picture (the foil) is normally a DIFFERENT alien in the same number
+  // (e.g. hear "foperbi": 3 fopers vs 3 ganows).
+  // sameAlienTrials is how many trials per test instead use the SAME alien in the
+  // other number (e.g. 3 fopers vs 1 foper). Each comes from a different word,
+  // picked at random. Only -bi/-ka words are used: a -∅ word's singular and plural
+  // sound the same, so a same-alien foil would have no correct answer.
+  sameAlienTrials: 2,
+};
+
+// Practice items (real objects). Audio is sound/<name>.mp3, image is img/<name>.png
+const PRACTICE_NAMES = ['duck', 'firetruck', 'basketball', 'bicycle', 'cow', 'dog'];
+
+
+/* ==========================================================================
+   2. PER-PARTICIPANT RANDOMIZATION
+   This runs once when the page loads, so each participant gets their own draw.
+   ========================================================================== */
+
+// Pick this participant's phase-1 -bi words at random
+const biPool       = WORDS.filter(w => w.suffix === 'bi');
+const phase1Bi     = jsPsych.randomization.sampleWithoutReplacement(biPool, PHASE1_BI_COUNT);
+
+// Phase 1 (non-TP): the random -bi words + every -ka word + the -∅ words not marked phase2Only
+const phase1Words  = [
+  ...phase1Bi,
+  ...WORDS.filter(w => w.suffix !== 'bi' && !w.phase2Only),
+];
+
+// Phase 2 (TP): every word. Phase 1's -bi words are part of the -bi set here,
+// so participants keep the words they already learned.
+const phase2Words  = WORDS;
+
+// Store the draw in every row of the data file
+jsPsych.data.addProperties({
+  phase1_bi_words: phase1Bi.map(w => w.name).join(' '),
+});
+
+// Practice items as word-like objects, so the same helper functions work on them
+const PRACTICE = PRACTICE_NAMES.map(name => ({ name, suffix: 'practice', isPractice: true }));
+
+
+/* ==========================================================================
+   3. HELPER FUNCTIONS
+   ========================================================================== */
+
+// Every image and audio file that a trial uses is recorded here, so the preload
+// trial can load all of them before the experiment starts.
+const MEDIA = { images: new Set([...Object.values(BIBO), 'img/controller.png']), audio: new Set() };
+
+// Path to the audio file for a word in a given number ('sing' or 'plural')
+function audioFor(word, number) {
+  if (word.isPractice)       return `sound/${word.name}.mp3`;
+  if (number === 'sing')     return `sound/sing/${word.name}.mp3`;
+  if (word.pluralAudio)      return word.pluralAudio;
+  if (word.suffix === 'null') return `sound/sing/${word.name}.mp3`;   // -∅ plural = bare form
+  return `sound/plural/${word.name}${word.suffix}.mp3`;               // e.g. foperbi.mp3
+}
+
+// HTML for one picture slot: a single alien, or three in a triangle
+function stimulusHTML(word, number) {
+  const src = `img/${word.name}.png`;
+  MEDIA.images.add(src);
+
+  if (number === 'sing') {
+    return `<div class="stim stim-sing"><img src="${src}"></div>`;
+  }
+  return `
+    <div class="stim stim-plural">
+      <img src="${src}">
+      <div class="bottom-row"><img src="${src}"><img src="${src}"></div>
+    </div>`;
+}
+
+// Shuffle a list so the same word never appears twice in a row
+function shuffleNoRepeatWord(list, getName) {
+  return jsPsych.randomization.shuffleNoRepeats(list, (a, b) => getName(a) === getName(b));
+}
+
+// ---------- Bibo talking ----------
+// While a clip plays, Bibo switches between open- and closed-mouth images.
+// The interval looks up the image on every tick because the audio plugin only
+// draws the page once the audio is ready, which can be slightly after on_load.
+let biboTimer = null;
+
+function startTalking() {
+  let mouthOpen = true;
+  biboTimer = setInterval(() => {
+    const img = document.getElementById('bibo');
+    if (!img) return;
+    mouthOpen = !mouthOpen;
+    img.src = mouthOpen ? BIBO.open : BIBO.closed;
+  }, TIMING.biboFrame);
+}
+
+function stopTalking() {
+  clearInterval(biboTimer);
+}
+
+// Bibo glides in from the left, waving, then the next trial starts
+function biboEnter() {
+  return {
+    type: 'html-keyboard-response',
+    stimulus: `<img class="bibo enter" style="animation-duration: ${TIMING.biboEnter}ms"
+                    src="${BIBO.wave}">`,
+    choices: jsPsych.NO_KEYS,
+    trial_duration: TIMING.biboEnter + 300,   // a short beat after he arrives
+    data: { task: 'broll_enter' },
+  };
+}
+
+// Bibo stays on screen with his mouth closed for TIMING.biboPause
+function biboRest(postGap = 0) {
+  return {
+    type: 'html-keyboard-response',
+    stimulus: `<img class="bibo" src="${BIBO.closed}">`,
+    choices: jsPsych.NO_KEYS,
+    trial_duration: TIMING.biboPause,
+    post_trial_gap: postGap,
+    data: { task: 'broll_pause' },
+  };
+}
+
+// One clip: plays sound/<clip>.mp3 while Bibo talks, ends when the audio ends
+function biboTalk(clip) {
+  const file = `sound/${clip}.mp3`;
+  MEDIA.audio.add(file);
+  return {
+    type: 'audio-keyboard-response',
+    stimulus: file,
+    prompt: `<img id="bibo" class="bibo" src="${BIBO.open}">`,
+    choices: jsPsych.NO_KEYS,
+    trial_ends_after_audio: true,
+    on_load: startTalking,
+    on_finish: stopTalking,
+    data: { task: 'broll', clip },
+  };
+}
+
+// A Bibo scene: he glides in, says each clip with a pause after each one,
+// then the screen goes blank briefly before the next part of the experiment.
+//   biboSays('intro1', 'intro2')  ->  enter, intro1, pause, intro2, pause
+function biboSays(...clips) {
+  const timeline = [biboEnter()];
+  clips.forEach((clip, i) => {
+    const isLast = i === clips.length - 1;
+    timeline.push(biboTalk(clip), biboRest(isLast ? TIMING.brollGap : 0));
+  });
+  return { timeline };
+}
+
+// ---------- Instruction demo ----------
+// Bibo explains the game while the screen builds up in three steps:
+//   1. Bibo glides to the bottom-left corner
+//   2. two pictures appear with the controller underneath
+//   3. an arrow points from the controller's left button to the left picture,
+//      and that picture's border blinks
+//   4. the same for the right button and the right picture
+function instructionDemo(cfg) {
+  const file = `sound/${cfg.clip}.mp3`;
+  MEDIA.audio.add(file);
+  const left  = PRACTICE.find(p => p.name === cfg.left);
+  const right = PRACTICE.find(p => p.name === cfg.right);
+
+  const scene = `
+    <div class="demo-scene">
+      <div id="demo-choices" class="demo-choices fade">
+        ${choiceRowHTML(stimulusHTML(left, 'sing'), stimulusHTML(right, 'sing'))}
+        <img id="demo-controller" class="controller" src="img/controller.png">
+      </div>
+
+      <!-- Arrow layer: one arrow per side. Their end points are set in placeArrows(). -->
+      <svg class="demo-arrows">
+        <defs>
+          <marker id="arrowhead" viewBox="0 0 10 10" refX="5" refY="5"
+                  markerWidth="4" markerHeight="4" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#e8402a"/>
+          </marker>
+        </defs>
+        <line id="arrow-left"  class="arrow" stroke="#e8402a" stroke-width="8"
+              stroke-linecap="round" marker-end="url(#arrowhead)"/>
+        <line id="arrow-right" class="arrow" stroke="#e8402a" stroke-width="8"
+              stroke-linecap="round" marker-end="url(#arrowhead)"/>
+      </svg>
+
+      <img id="bibo" class="bibo bibo-demo" src="${BIBO.open}">
+    </div>`;
+
+  // Add a CSS class to an element, if it is on screen
+  const addClass = (id, cls) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add(cls);
+  };
+
+  const demo = {
+    type: 'audio-keyboard-response',
+    stimulus: file,
+    prompt: scene,
+    choices: jsPsych.NO_KEYS,
+    trial_ends_after_audio: true,
+    post_trial_gap: TIMING.brollGap,
+    on_load: () => {
+      startTalking();
+      // jsPsych cancels these timers automatically when the trial ends
+      jsPsych.pluginAPI.setTimeout(() => addClass('bibo', 'corner'),       cfg.biboMoveAt);
+      jsPsych.pluginAPI.setTimeout(() => addClass('demo-choices', 'show'), cfg.showChoicesAt);
+      jsPsych.pluginAPI.setTimeout(() => showSide('left'),                 cfg.showLeftAt);
+      jsPsych.pluginAPI.setTimeout(() => showSide('right'),                cfg.showRightAt);
+      window.addEventListener('resize', placeArrows);   // re-measure if the window size changes
+    },
+    on_finish: () => {
+      stopTalking();
+      window.removeEventListener('resize', placeArrows);
+    },
+    data: { task: 'broll', clip: cfg.clip },
+  };
+
+  // Bibo glides in to the middle of the screen first, where the demo starts him
+  return { timeline: [biboEnter(), demo] };
+}
+
+// Where each button is in controller.png, as a fraction of the image width.
+// (The left button's center is about 31% across, the right button's about 69%.)
+const BUTTON_X = { left: 0.31, right: 0.69 };
+
+// Turn on one side's arrow + blinking border, and turn the other side off
+function showSide(side) {
+  placeArrows();
+  ['left', 'right'].forEach((s, i) => {
+    const arrow  = document.getElementById(`arrow-${s}`);
+    const choice = document.querySelectorAll('#demo-choices .choice')[i];
+    if (!arrow || !choice) return;
+    arrow.classList.toggle('show', s === side);
+    choice.classList.toggle('highlight', s === side);
+  });
+}
+
+// Point each arrow from its controller button to its picture.
+// Positions are measured on screen, so this works at any screen size.
+function placeArrows() {
+  const controller = document.getElementById('demo-controller');
+  const choices    = document.querySelectorAll('#demo-choices .choice');
+  if (!controller || choices.length < 2) return;
+  const c = controller.getBoundingClientRect();
+
+  ['left', 'right'].forEach((side, i) => {
+    const line = document.getElementById(`arrow-${side}`);
+    const p = choices[i].getBoundingClientRect();
+    // Start just above the button (the button tops are about 37% down the image)...
+    line.setAttribute('x1', c.left + BUTTON_X[side] * c.width);
+    line.setAttribute('y1', c.top  + 0.37 * c.height);
+    // ...and end just below the bottom-center of the picture
+    line.setAttribute('x2', p.left + p.width / 2);
+    line.setAttribute('y2', p.bottom + 20);
+  });
+}
+
+// ---------- Learning ----------
+// One learning trial: hear the word, see the picture, no response
+function learningTrial(word, number, phase) {
+  const file = audioFor(word, number);
+  MEDIA.audio.add(file);
+  return {
+    type: 'audio-keyboard-response',
+    stimulus: file,
+    prompt: stimulusHTML(word, number),
+    choices: jsPsych.NO_KEYS,
+    trial_duration: TIMING.learningTrial,
+    post_trial_gap: TIMING.learningGap,
+    data: { task: 'learning', phase, word: word.name, suffix: word.suffix, number },
+  };
+}
+
+// A full learning block. Each word is shown EXPOSURES[suffix] times in each form,
+// in random order (new order for each participant).
+//   reps   optional fixed repetition count that overrides EXPOSURES (used for practice)
+//   forms  which forms to show (practice is singular only)
+function learningBlock(words, phase, { reps = null, forms = ['sing', 'plural'] } = {}) {
+  const items = [];
+  words.forEach(word => {
+    const n = reps !== null ? reps : EXPOSURES[word.suffix];
+    for (let i = 0; i < n; i++) {
+      forms.forEach(number => items.push({ word, number }));
+    }
+  });
+
+  logPluralCounts(phase, items);
+  const ordered = shuffleNoRepeatWord(items, item => item.word.name);
+  return { timeline: ordered.map(item => learningTrial(item.word, item.number, phase)) };
+}
+
+// ---------- Forced-choice test ----------
+// Two picture slots side by side (used by the test and the instruction demo)
+function choiceRowHTML(leftHTML, rightHTML) {
+  return `<div class="choice-row">
+            <div class="choice">${leftHTML}</div>
+            <div class="choice">${rightHTML}</div>
+          </div>`;
+}
+
+// One test trial: hear the target, press the left or right controller button.
+// target and foil are both { word, number }.
+function testTrial(target, foil, foilType, phase) {
+  const file = audioFor(target.word, target.number);
+  MEDIA.audio.add(file);
+
+  // Put the target on the left or right at random
+  const targetSide = Math.random() < 0.5 ? 'left' : 'right';
+  const targetHTML = stimulusHTML(target.word, target.number);
+  const foilHTML   = stimulusHTML(foil.word, foil.number);
+
+  return {
+    type: 'audio-keyboard-response',
+    stimulus: file,
+    prompt: targetSide === 'left' ? choiceRowHTML(targetHTML, foilHTML)
+                                  : choiceRowHTML(foilHTML, targetHTML),
+    choices: [RESPONSE_KEYS.left, RESPONSE_KEYS.right],
+    response_allowed_while_playing: false,   // button presses only count after the word finishes
+    post_trial_gap: TIMING.testGap,
+    data: {
+      task: 'test',
+      phase,
+      word: target.word.name,
+      suffix: target.word.suffix,
+      number: target.number,
+      foil_word: foil.word.name,
+      foil_number: foil.number,
+      foil_type: foilType,
+      target_side: targetSide,
+    },
+    on_finish: data => {
+      // data.response is the key that was pressed; translate it into a side
+      data.response_side = jsPsych.pluginAPI.compareKeys(data.response, RESPONSE_KEYS.left) ? 'left' : 'right';
+      data.correct = data.response_side === targetSide;
+    },
+  };
+}
+
+// Pick up to n targets at random, each from a different word
+function pickDifferentWords(targets, n) {
+  const picked = [];
+  jsPsych.randomization.shuffle(targets).forEach(t => {
+    if (picked.length < n && !picked.some(p => p.word === t.word)) picked.push(t);
+  });
+  return picked;
+}
+
+// Build the foil picture for a target
+function makeFoil(target, foilType, pool) {
+  if (foilType === 'otherNumber') {
+    return { word: target.word, number: target.number === 'sing' ? 'plural' : 'sing' };
+  }
+  const others = pool.filter(w => w.name !== target.word.name);
+  const foilWord = jsPsych.randomization.sampleWithoutReplacement(others, 1)[0];
+  return { word: foilWord, number: target.number };
+}
+
+// A full test block: every word in `words` tested once per form, in random order.
+// Foils are drawn from the same word set, so participants are only tested on words they have learned.
+function testBlock(words, phase, settings = TEST) {
+  // Every word x form is one target
+  const targets = [];
+  words.forEach(word => settings.forms.forEach(number => targets.push({ word, number })));
+
+  // A few targets (-bi/-ka words only) get a same-alien foil; the rest get a different alien
+  const eligible  = targets.filter(t => !t.word.isPractice && t.word.suffix !== 'null');
+  const sameAlien = pickDifferentWords(eligible, settings.sameAlienTrials);
+
+  const trials = targets.map(target => {
+    const foilType = sameAlien.includes(target) ? 'otherNumber' : 'differentAlien';
+    return testTrial(target, makeFoil(target, foilType, words), foilType, phase);
+  });
+  return { timeline: shuffleNoRepeatWord(trials, t => t.data.word) };
+}
+
+// Prints a design check to the browser console (F12), e.g. plural exposures per suffix
+function logPluralCounts(phase, items) {
+  const counts = {};
+  items.filter(i => i.number === 'plural').forEach(i => {
+    counts[i.word.suffix] = (counts[i.word.suffix] || 0) + 1;
+  });
+  console.log(`[${phase}] ${items.length} learning trials; plural exposures by suffix:`, counts);
+}
+
+
+/* ==========================================================================
+   4. TRIALS
+   ========================================================================== */
+
+let subjectId = 'unknown';   // filled in from the form, used in the data file name
+
+const participantInfo = {
+  type: 'survey-text',
+  questions: [
+    { prompt: 'Please enter name', name: 'name' },
+    { prompt: 'Participant ID',    name: 'subject_id' },
+    { prompt: 'Participant Age',   name: 'age' },
+  ],
+  data: { task: 'participant_info' },
+  on_finish: data => {
+    const r = data.response;
+    subjectId = r.subject_id || 'unknown';
+    // Add these to every row of the data file
+    jsPsych.data.addProperties({ participant_name: r.name, subject_id: r.subject_id, age: r.age });
+  },
+};
+
+const fullscreen = { type: 'fullscreen', fullscreen_mode: true };
+
+const welcome = {
+  type: 'html-keyboard-response',
+  // No Bibo here, so his first appearance is the glide-in
+  stimulus: '<p>Please indicate to the researcher that you are ready to begin.</p>',
+  data: { task: 'welcome' },
+};
+
+// Build the blocks. This also registers all their media files in MEDIA.
+const practiceLearning = learningBlock(PRACTICE, 'practice', { reps: 1, forms: ['sing'] });
+const practiceTest     = testBlock(PRACTICE, 'practice', { forms: ['sing'], sameAlienTrials: 0 });
+const phase1Learning   = learningBlock(phase1Words, 'phase1');
+const test1            = testBlock(phase1Words, 'test1');
+const phase2Learning   = learningBlock(phase2Words, 'phase2');
+const test2            = testBlock(phase2Words, 'test2');
+
+const saveData = {
+  type: 'call-function',
+  func: () => {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    jsPsych.data.get().localSave('csv', `TP_${subjectId}_${stamp}.csv`);
+  },
+};
+
+const goodbye = {
+  type: 'html-keyboard-response',
+  stimulus: '<p>Thank you! The experiment is complete.</p>',
+  choices: jsPsych.NO_KEYS,
+};
+
+// Preloads every file registered in MEDIA. These are functions so jsPsych reads
+// MEDIA when the trial starts, after the whole timeline below has been built.
+const preload = {
+  type: 'preload',
+  images: () => [...MEDIA.images],
+  audio:  () => [...MEDIA.audio],
+  show_detailed_errors: true,   // lists any missing or misnamed files on screen
+  message: 'Loading...',
+};
+
+
+/* ==========================================================================
+   5. TIMELINE: the order of the experiment
+   ========================================================================== */
+
+const timeline = [
+  participantInfo,
+  fullscreen,
+  preload,
+  welcome,
+
+  // Each biboSays(...) is one scene: Bibo glides in, then says the clips with pauses between
+  biboSays('intro1', 'intro2', 'intro3', 'intro4'),
+
+  practiceLearning,                        // practice naming the objects
+  instructionDemo(INSTRUCTION_DEMO),       // how to play, with the controller mock-up
+  practiceTest,
+  biboSays('afterPractice1'),
+
+  phase1Learning,          // non-TP configuration
+  biboSays('preGame'),
+  test1,
+
+  // (no Bibo scene here yet; add biboSays('<clip>') if you record one)
+  phase2Learning,          // TP configuration
+  // (no Bibo scene here yet)
+  test2,
+
+  biboSays('end'),
+  saveData,
+  goodbye,
+];
+
+jsPsych.init({ timeline });
+
+</script>
+</html>
